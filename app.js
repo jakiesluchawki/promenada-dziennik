@@ -422,17 +422,68 @@ function dates(){
  if(sec){wrap.append(sectionReview(sec));wrap.append(safeLink(sec.url,"Terminarz w Librusie ↗"));}p.append(wrap)
  });$("main").append(p);
 }
+function hasMark(x){return Boolean(x&& !/^[-–—]$/.test(String(x).trim()))}
 function grades(){
- const p=panel("Oceny według przedmiotów","Rozwiń ocenę, aby poznać szczegóły");
- chosen().forEach(a=>{
- const sec=a.sections?.grades;const wrap=el("section","child-section");wrap.append(el("h3","child-title",a.name));if(!sec){wrap.append(empty("Nie udało się odczytać ocen."));p.append(wrap);return}
- if(!(sec.subjects||[]).some(s=>s.grades.length))wrap.append(empty("W Librusie nie ma jeszcze ocen bieżących."));
- const table=el("table"),thead=el("thead"),tr=el("tr");["Przedmiot","Okres 1","Okres 2","Roczna"].forEach(s=>tr.append(el("th","",s)));thead.append(tr);table.append(thead);const body=el("tbody");
- (sec.subjects||[]).forEach(s=>{const row=el("tr");row.append(el("td","",s.subject));[1,2].forEach(term=>{const td=el("td"),grades=s.grades.filter(g=>g.term===term);if(!grades.length)td.append(el("span","muted","Brak ocen"));grades.forEach(g=>{const d=el("details","grade");d.append(el("summary","",g.value),el("p","",g.details||"Brak dodatkowego opisu."));td.append(d)});const final=term===1?s.final1:s.final2;if(final&&final!=="-")td.append(el("p","annotation","Śródroczna: "+final));row.append(td)});row.append(el("td","",s.year==="-"?"—":s.year));body.append(row)});
- table.append(body);const scroll=el("div","table-wrap");scroll.append(table);if(!(sec.subjects||[]).some(s=>s.grades.length||[s.final1,s.final2,s.year].some(x=>x&&x!=="-"))){const catalog=el("details","subject-catalog");catalog.append(el("summary","","Lista przedmiotów · "+(sec.subjects||[]).length),scroll);wrap.append(catalog)}else wrap.append(scroll);
- if(sec.descriptive?.length){const h=el("h3","child-title","Oceny opisowe");h.classList.add("source-raw");wrap.append(h);sec.descriptive.forEach(d=>{const row=el("article","timeline-row");row.append(el("h4","",d.area),el("p","muted",d.text.trim()||"Brak wpisów."));if(d.details.length)row.append(el("p","",d.details.join("\n")));wrap.append(row)})}
- wrap.append(sectionReview(sec),raw(sec));p.append(wrap);
- });p.append(el("p","annotation","Średnie wyłączone przez szkołę nie są wyliczane przez Promenadę."));$("main").append(p);
+ const sec=chosen()[0]?.sections?.grades;
+ const subjects=sec?.subjects||[],descriptive=sec?.descriptive||[];
+ const unreadable=sec&&!subjects.length&&(!descriptive.length||/Koniec\s+roku|Ocena\s+K\s+Kategoria/i.test(sec.text||""));
+ const count=subjects.reduce((n,s)=>n+(s.grades||[]).length,0);
+ const p=panel("Oceny według przedmiotów",count?"Rozwiń ocenę, aby poznać szczegóły":"");
+ const wrap=el("section","child-section");
+ wrap.append(el("h3","child-title",name(selected)));
+ if(!sec){
+  wrap.append(empty("Nie udało się odczytać ocen."));
+ }else if(unreadable){
+  wrap.append(el("p","notice","Nie udało się odczytać tabeli ocen. Wczytaj nowszy raport lub sprawdź pełny odczyt poniżej."));
+  const source=raw(sec);
+  source.open=true;
+  wrap.append(source);
+ }
+ if(subjects.length){
+  const table=el("table","marks-table"),thead=el("thead"),tr=el("tr");
+  ["Przedmiot","Okres 1","Okres 2","Roczna"].forEach(s=>tr.append(el("th","",s)));
+  thead.append(tr);table.append(thead);
+  const body=el("tbody");
+  let hasResults=false;
+  for(const s of subjects){
+   const row=el("tr");row.append(el("td","",s.subject));
+   for(const term of [1,2]){
+    const cell=el("td"),current=(s.grades||[]).filter(g=>g.term===term);
+    if(!current.length)cell.append(el("span","muted","—"));
+    for(const g of current){
+     const d=el("details","grade");
+     d.append(el("summary","",g.value),el("p","",g.details||"Brak dodatkowego opisu."));cell.append(d);
+    }
+    const predicted=s["predicted"+term],final=s["final"+term];
+    if(hasMark(predicted))cell.append(el("p","annotation","Przewidywana · "+predicted));
+    if(hasMark(final))cell.append(el("p","annotation","Śródroczna · "+final));
+    hasResults=hasResults||hasMark(predicted)||hasMark(final);
+    row.append(cell);
+   }
+   const year=el("td","",hasMark(s.year)?s.year:"—");
+   if(hasMark(s.predictedYear))year.append(el("p","annotation","Przewidywana · "+s.predictedYear));
+   hasResults=hasResults||hasMark(s.predictedYear)||hasMark(s.year);
+   row.append(year);body.append(row);
+  }
+  table.append(body);
+  const scroll=el("div","table-wrap");scroll.append(table);
+  if(!count&&!hasResults){
+   if(!descriptive.length)wrap.append(empty("W odczytanych przedmiotach nie ma jeszcze ocen bieżących."));
+   const catalog=el("details","subject-catalog");
+   catalog.append(el("summary","","Lista przedmiotów · "+subjects.length),scroll);wrap.append(catalog);
+  }else wrap.append(scroll);
+ }
+ if(descriptive.length){
+  const h=el("h3","child-title","Oceny opisowe");h.classList.add("source-raw");wrap.append(h);
+  for(const d of descriptive){
+   const row=el("article","timeline-row");
+   row.append(el("h4","",d.area),el("p","muted",d.text?.trim()||"Brak wpisów."));
+   if(d.details?.length)row.append(el("p","",d.details.join("\n")));
+   wrap.append(row);
+  }
+ }
+ if(sec&&!unreadable)wrap.append(sectionReview(sec),raw(sec));
+ p.append(wrap,el("p","annotation","Dziennik nie oblicza średnich ocen."));$("main").append(p);
 }
 function attendance(){
  const labels={nb:"Nieobecności",u:"Usprawiedliwione",sp:"Spóźnienia",zw:"Zwolnienia"};

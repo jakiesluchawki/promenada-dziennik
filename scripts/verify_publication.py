@@ -73,6 +73,10 @@ def main():
         if "encrypted_attachment" in attachment:
             report_attachments.read_attachment(ROOT, report, child, message, index, attachment["encrypted_attachment"])
     validate_fresh(report, datetime.now(timezone.utc))
+    for account in report["accounts"].values():
+        grades = account.get("sections", {}).get("grades")
+        if not grades or collector.missing_grade_rows(grades):
+            raise ValueError("Grade section unavailable")
     payload = path.read_bytes()
     expected = hashlib.sha256(payload).digest()
     for attempt in range(4):
@@ -80,6 +84,8 @@ def main():
             remote = fetch_bounded(name, publisher.MAX_REPORT_BYTES)
             if len(remote) == len(payload) and hashlib.sha256(remote).digest() == expected:
                 verify_blobs(report)
+                # Only a structural result is logged, never counts, subjects or values.
+                print("Verified grade section structure for all accounts.")
                 print('Fresh healthy report and attachment ciphertext verified on Pages.'); return
         except (requests.RequestException, ValueError, publisher.ReportError):
             pass

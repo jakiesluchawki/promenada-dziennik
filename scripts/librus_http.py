@@ -7,9 +7,15 @@ RETRY_DELAYS = (2, 5)
 CONNECT_TIMEOUT = 5
 RETRY_STATUSES = frozenset({502, 503, 504})
 FAILURE_CODES = frozenset({
-    "network_timeout", "network_connection", "tls_error", "upstream_unavailable", "collection_failed",
+    "network_timeout", "network_connection", "tls_error", "upstream_unavailable", "collection_failed", "grades_layout",
 })
 TRANSIENT_CODES = frozenset({"network_timeout", "network_connection", "upstream_unavailable"})
+
+
+class GradeLayoutError(RuntimeError):
+    """The authenticated grade view cannot be represented reliably."""
+    def __init__(self):
+        super().__init__("The grade table layout could not be read.")
 
 
 class PreLoginUnavailable(RuntimeError):
@@ -29,6 +35,8 @@ def prelogin_retryable(snapshot):
 
 def failure_code(error):
     """Content-free labels suitable for public CI diagnostics."""
+    if isinstance(error, GradeLayoutError):
+        return "grades_layout"
     if isinstance(error, PreLoginUnavailable):
         return error.error_code
     if isinstance(error, requests.exceptions.SSLError):

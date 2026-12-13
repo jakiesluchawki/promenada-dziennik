@@ -48,3 +48,27 @@ test('child colours follow identity rather than report order',()=>{
  run('data={accounts:{witek:data.accounts.witek,kostek:data.accounts.kostek}}');
  assert.equal(run('childTone("kostek")'),'olive');assert.equal(run('childTone("witek")'),'blue');
 });
+
+for(const native of [false,true]) test((native?'native':'web')+': grade views distinguish unavailable, empty, descriptive, predicted and final results',()=>{
+ const {nodes,context,run}=load(native);context.fixture=fixture();
+ const render=sec=>{
+  context.fixture.accounts.alpha.sections.grades=sec;
+  run('data=fixture;selected="alpha";current="grades";render()');
+  return text(nodes.get('main'));
+ };
+ const common={text:"Oceny bieżące\nPrzedmiot\nKoniec roku\nWiersz źródłowy",url:"https://example.invalid/",descriptive:[]};
+ const missing=render({...common,subjects:[]});
+ assert.match(missing,/Nie udało się odczytać tabeli ocen/);
+ assert.match(missing,/Wiersz źródłowy/);
+ assert.doesNotMatch(missing,/Lista przedmiotów · 0|nie ma jeszcze ocen|W Librusie nie ma/);
+ const described=render({text:"Oceny opisowe",subjects:[],descriptive:[{area:"Sztuka",text:"Opis testowy"}]});
+ assert.match(described,/Opis testowy/);
+ assert.doesNotMatch(described,/Lista przedmiotów|nie ma jeszcze|Nie udało się/);
+ const sub={subject:"Historia",grades:[],final1:"-",final2:"-",year:"-"};
+ const empty=render({...common,subjects:[sub]});
+ assert.match(empty,/Lista przedmiotów · 1/);
+ const populated=render({...common,subjects:[{...sub,grades:[{term:1,value:"4+",details:"Esej"}],predictedYear:"3",year:"5"}]});
+ assert.match(populated,/Historia/);assert.match(populated,/Esej/);
+ assert.match(populated,/5\s+Przewidywana · 3/);
+ assert.doesNotMatch(populated,/Lista przedmiotów|nie ma jeszcze|Nie udało się/);
+});

@@ -5,7 +5,7 @@ BASE=pathlib.Path(__file__).resolve().parent
 sys.path.insert(0,str(BASE/"vendor"))
 import requests
 from bs4 import BeautifulSoup
-from librus_http import request, failure_code, PreLoginUnavailable, TRANSIENT_CODES
+from librus_http import request, failure_code, PreLoginUnavailable, TRANSIENT_CODES, GradeLayoutError
 os.umask(0o077)
 SERVICE=b"pl.mahboob.promenada.librus"
 def secret(account):
@@ -125,6 +125,88 @@ def next_mailbox_page(s,page,page_count,visited):
 
 def tooltip(value):
     return BeautifulSoup(value or "", "html.parser").get_text("\n",strip=True)
+
+def grade_text(cell):
+    return " ".join(cell.get_text(" ", strip=True).split())
+
+def grade_columns(header, labels):
+    """Map the two rows of the Synergia header. Forecasts are not final grades."""
+    names = [" ".join(grade_text(c).casefold().split()) for c in header]
+    subject = names.index("przedmiot")
+    offset = subject + 1
+    keys = [re.sub(r"[\s\u200b]+", "", grade_text(c)).casefold() for c in labels]
+    current = [i + offset for i, label in enumerate(keys) if label == "ocenybieżące"]
+    if len(current) != 2 or any(keys.count(k) != 1 for k in ("i", "ii", "r")):
+        raise GradeLayoutError()
+    result = {"subject": subject, "term1": current[0], "term2": current[1]}
+    for key, label in [("final1", "i"), ("final2", "ii"), ("year", "r"),
+                       ("predicted1", "(i)"), ("predicted2", "(ii)"), ("predictedYear", "(r)")]:
+        if label in keys:
+            result[key] = offset + keys.index(label)
+    if not current[0] < result["final1"] < current[1] < result["final2"] < result["year"]:
+        raise GradeLayoutError()
+    return result, offset + len(keys)
+
+def grade_subjects(body):
+    subjects = []
+    for table in body.select("table"):
+        # Ignore the nested mark history, behaviour and descriptive assessment tables.
+        rows = [r.find_all(["td", "th"], recursive=False) for r in table.select("tr")
+                if r.find_parent("table") is table]
+        for i, header in enumerate(rows[:-1]):
+            labels = rows[i + 1]
+            if not any(grade_text(c).casefold() == "przedmiot" for c in header):
+                continue
+            if not any("oceny bieżące" in " ".join(grade_text(c).casefold().split()) for c in labels):
+                continue
+            columns, width = grade_columns(header, labels)
+            for cells in rows[i + 2:]:
+                if len(cells) <= columns["subject"]:
+                    continue
+                if len(cells) <= 2 and any(c.find("table") for c in cells):
+                    continue
+                subject = grade_text(cells[columns["subject"]])
+                if subject.casefold() == "zachowanie":
+                    break
+                if len(cells) != width:
+                    if cells[0].select_one('img[id^="przedmioty_"]') or (
+                            len(cells) > 2 and any(c.select_one("a.ocena") for c in cells if not c.find("table"))):
+                        raise GradeLayoutError()
+                    continue
+                if not subject:
+                    raise GradeLayoutError()
+                values = {name: grade_text(cells[pos]) for name, pos in columns.items()}
+                grades = []
+                for term in (1, 2):
+                    cell = cells[columns["term"+str(term)]]
+                    marks = cell.select("a.ocena")
+                    # A redesigned value element must not silently erase the whole term.
+                    if not marks and grade_text(cell).casefold().strip(".") not in ("", "-", "—", "–", "brak ocen"):
+                        raise GradeLayoutError()
+                    for mark in marks:
+                        value = grade_text(mark)
+                        if not value:
+                            raise GradeLayoutError()
+                        grades.append({"value": value, "term": term, "details": tooltip(mark.get("title"))})
+                subjects.append({**values, "grades": grades})
+            break
+    return subjects
+
+def missing_grade_rows(section):
+    """Also recognise bad cached reports from before the optional forecast columns."""
+    if not section:
+        return False
+    text = " ".join(section.get("text", "").casefold().split())
+    if "przedmiot" not in text or "oceny bieżące" not in text:
+        return False
+    subjects = section.get("subjects") or []
+    if not subjects and ("ocena k kategoria" in text or "koniec roku" in text):
+        return True
+    # Each expandable subject has its own mark history, including empty subjects.
+    # Ignore the separate behaviour and formative assessment tables below it.
+    history = text.split("zachowanie", 1)[0].split("legenda:", 1)[0]
+    return history.count("ocena k kategoria data") > len(subjects)
+
 def cell_info(cell):
     return {"text":cell.get_text(" ",strip=True),"details":list(dict.fromkeys(tooltip(e.get("title") or e.get("alt")) for e in cell.select("[title],[alt]") if e.get("title") or e.get("alt"))),"colspan":int(cell.get("colspan",1)),"rowspan":int(cell.get("rowspan",1))}
 def parse_section(name,d,section):
@@ -141,16 +223,9 @@ def parse_section(name,d,section):
     section["tables"]=tables
     section["tips"]=list(dict.fromkeys(tooltip(e["title"]) for e in body.select("[title]") if e["title"]))
     if name=="grades":
-        subjects=[]
-        for row in body.select("tr"):
-            cells=row.find_all(["td","th"],recursive=False)
-            if len(cells)==10 and row.select_one('img[id^="przedmioty_"]'):
-                grades=[]
-                for pos,term in [(2,1),(5,2)]:
-                    for a in cells[pos].select("a.ocena"):
-                        grades.append({"value":a.get_text(" ",strip=True),"term":term,"details":tooltip(a.get("title"))})
-                subjects.append({"subject":cells[1].get_text(" ",strip=True),"grades":grades,"term1":cells[2].get_text(" ",strip=True),"term2":cells[5].get_text(" ",strip=True),"final1":cells[4].get_text(" ",strip=True),"final2":cells[7].get_text(" ",strip=True),"year":cells[9].get_text(" ",strip=True)})
-        section["subjects"]=subjects
+        section["subjects"]=grade_subjects(body)
+        if missing_grade_rows(section):
+            raise GradeLayoutError()
         descriptive=[]
         for h in body.find_all(["h2","h3"]):
             if "opisowe" in h.get_text().lower():
@@ -282,6 +357,8 @@ def collect_account(key, previous):
         for tag in body.select(".ad, .banner, iframe"):tag.decompose()
         sections[name]={"text":text_clean(body),"url":"https://synergia.librus.pl"+path}
         parse_section(name,d,sections[name])
+        if name=="grades" and not sections[name]["subjects"] and previous.get("sections",{}).get("grades",{}).get("subjects"):
+            raise GradeLayoutError()
         if name=="timetable":
             schedules=[]
             for table in d.select("table"):
@@ -317,7 +394,7 @@ def main():
     for key in json.loads(secret("accounts")):
         old=previous.get("accounts",{}).get(key,{})
         try:
-            if since and old.get("status")=="ok":
+            if since and old.get("status")=="ok" and not missing_grade_rows(old.get("sections",{}).get("grades")):
                 try:checked=datetime.fromisoformat(old.get("checked_at", ""))
                 except ValueError:checked=None
                 if checked and checked.tzinfo and since<=checked<=now:

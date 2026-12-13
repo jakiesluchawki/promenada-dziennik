@@ -19,6 +19,7 @@ def needs_collection(report, now):
     if not accounts: return True
     for account in accounts.values():
         if account.get("status") != "ok": return True
+        if collector.missing_grade_rows(account.get("sections", {}).get("grades")): return True
         try:
             checked = datetime.fromisoformat(account.get("checked_at", report["collected_at"]).replace("Z", "+00:00"))
             if checked.tzinfo is None or checked < slot: return True
